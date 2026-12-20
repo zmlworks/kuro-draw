@@ -7,108 +7,160 @@ import java.util.List;
  * Pure drawing + gesture logic (no Android classes, so it runs in JVM unit tests).
  *
  * <ul>
- *   <li>One finger draws a stroke (a tap leaves a dot).</li>
- *   <li>As soon as a second finger touches, the stroke in progress is discarded and nothing is
- *       drawn until every finger has lifted, so multi-finger gestures never leave stray marks.</li>
- *   <li>Three-finger tap (all three up within {@link #LONG_PRESS_MS}, little movement) erases the
- *       oldest strokes: 1 stroke when fewer than 10 are on screen, otherwise strokes/5, at most 5.</li>
- *   <li>Three-finger long press (three fingers held {@link #LONG_PRESS_MS}) closes the app.</li>
+ *   <li>The first finger of a touch draws white, the second finger draws pink-red (a tap leaves a dot).</li>
+ *   <li>When a third finger touches, every stroke started during this touch (finished or not) is
+ *       discarded and nothing is drawn until every finger has lifted, so three-finger gestures
+ *       never leave stray marks.</li>
+ *   <li>Three-finger tap (all up within {@link #LONG_PRESS_MS}, little movement) erases the oldest
+ *       strokes: 1 stroke when fewer than 10 are on screen, otherwise strokes/5, at most 5.</li>
+ *   <li>Three-finger long press (three fingers held {@link #LONG_PRESS_MS}) clears everything.</li>
+ *   <li>Three-finger swipe down (three fingers move down together by {@code swipePx}, more down
+ *       than sideways) closes the app.</li>
  * </ul>
  */
 public final class Board {
     public static final long LONG_PRESS_MS = 600;
     public static final int MAX_ERASE = 5;
+    public static final int WHITE = 0xFFFFFFFF;
+    public static final int PINK_RED = 0xFFFF5577;
 
     public interface Listener {
+        void onClear();
         void onClose();
     }
 
-    /** One stroke: x0, y0, x1, y1, ... */
+    /** One stroke: x0, y0, x1, y1, ... plus its color. */
     public static final class Stroke {
         public final List<Float> pts = new ArrayList<>();
+        public final int color;
+        Stroke(int color) { this.color = color; }
+        public int points() { return pts.size() / 2; }
+    }
+
+    /** A finger on the screen. down[] is where the finger landed; mark[] where it was when the third finger landed. */
+    private static final class Finger {
+        final int id;
+        final float[] down = new float[2], mark = new float[2], pos = new float[2];
+        Stroke stroke;
+        Finger(int id, float x, float y) {
+            this.id = id;
+            down[0] = pos[0] = x;
+            down[1] = pos[1] = y;
+        }
     }
 
     private final List<Stroke> strokes = new ArrayList<>();
-    private final List<Integer> ids = new ArrayList<>();
-    private final List<float[]> down = new ArrayList<>(); // start position of each finger in this touch
+    private final List<Finger> fingers = new ArrayList<>();
     private final Listener listener;
-    private final float slop;
+    private final float slop, swipe;
 
-    private boolean moved;        // some finger moved beyond slop
-    private boolean multi;        // two or more fingers took part in this touch
-    private boolean three;        // three fingers were down together in this touch
-    private boolean closed;       // the long press already fired
-    private long threeAt;         // time when the third finger went down
-    private Stroke current;       // stroke being drawn by one finger
+    private int gestureMark;      // strokes.size() when this touch began
+    private int downs;            // fingers that went down during this touch
+    private boolean blocked;      // third finger arrived: no more drawing in this touch
+    private boolean three;        // exactly three fingers took part in this touch
+    private boolean moved;        // after the third finger landed, some finger moved beyond slop
+    private boolean consumed;     // long press or swipe down already acted
+    private long threeAt;
 
-    public Board(float slopPx, Listener listener) {
+    public Board(float slopPx, float swipePx, Listener listener) {
         this.slop = slopPx;
+        this.swipe = swipePx;
         this.listener = listener;
     }
 
     public List<Stroke> strokes() { return strokes; }
-    public Stroke current() { return current; }
+
+    /** Strokes being drawn right now, in the order they started. */
+    public List<Stroke> active() {
+        List<Stroke> a = new ArrayList<>();
+        for (Finger f : fingers) if (f.stroke != null) a.add(f.stroke);
+        return a;
+    }
+
+    public int strokeCount() { return strokes.size() + active().size(); }
+
+    public int pointCount() {
+        int n = 0;
+        for (Stroke s : strokes) n += s.points();
+        for (Stroke s : active()) n += s.points();
+        return n;
+    }
 
     public void down(int id, float x, float y, long t) {
-        if (!ids.isEmpty()) { cancel(); } // missed the previous end; start clean
-        ids.clear(); down.clear();
-        moved = false; multi = false; three = false; closed = false;
-        add(id, x, y);
-        current = new Stroke();
-        addPoint(current, x, y);
+        if (!fingers.isEmpty()) cancel(); // missed the previous end; start clean
+        fingers.clear();
+        gestureMark = strokes.size();
+        downs = 0; blocked = false; three = false; moved = false; consumed = false;
+        pointerDown(id, x, y, t);
     }
 
     public void pointerDown(int id, float x, float y, long t) {
-        if (ids.isEmpty() || closed) return;
-        add(id, x, y);
-        multi = true;
-        current = null; // discard the stroke started by the first finger
-        if (ids.size() == 3) { three = true; threeAt = t; }
-        if (ids.size() > 3) three = false; // four or more fingers: ignore
+        Finger f = new Finger(id, x, y);
+        fingers.add(f);
+        downs++;
+        if (downs <= 2 && !blocked) {
+            f.stroke = new Stroke(downs == 1 ? WHITE : PINK_RED);
+            addPoint(f.stroke, x, y);
+        }
+        if (downs == 3) {
+            blocked = true;
+            three = true;
+            threeAt = t;
+            if (gestureMark < strokes.size()) strokes.subList(gestureMark, strokes.size()).clear();
+            for (Finger g : fingers) {
+                g.stroke = null;
+                g.mark[0] = g.pos[0];
+                g.mark[1] = g.pos[1];
+            }
+        }
+        if (downs > 3) three = false; // four or more fingers: ignore
     }
 
     public void move(int[] pids, float[] xs, float[] ys, int n) {
         for (int i = 0; i < n; i++) {
-            int k = ids.indexOf(pids[i]);
-            if (k >= 0) {
-                float[] d = down.get(k);
-                if (Math.hypot(xs[i] - d[0], ys[i] - d[1]) > slop) moved = true;
-            }
+            Finger f = find(pids[i]);
+            if (f == null) continue;
+            f.pos[0] = xs[i];
+            f.pos[1] = ys[i];
+            if (f.stroke != null) addPoint(f.stroke, xs[i], ys[i]);
+            if (three && Math.hypot(xs[i] - f.mark[0], ys[i] - f.mark[1]) > slop) moved = true;
         }
-        if (current != null && ids.size() == 1) {
-            for (int i = 0; i < n; i++) if (pids[i] == ids.get(0)) addPoint(current, xs[i], ys[i]);
+        if (three && !consumed && fingers.size() == 3 && swipeDown()) {
+            consumed = true;
+            if (listener != null) listener.onClose();
         }
     }
 
-    /** A non-last finger lifted. */
-    public void pointerUp(int id) {
-        int k = ids.indexOf(id);
-        if (k >= 0) { ids.remove(k); down.remove(k); }
+    /** A non-last finger lifted: its stroke is finished. */
+    public void pointerUp(int id, long t) {
+        Finger f = find(id);
+        if (f == null) return;
+        if (f.stroke != null) strokes.add(f.stroke);
+        fingers.remove(f);
     }
 
     /** The last finger lifted. */
     public void up(long t) {
-        if (current != null) strokes.add(current);
-        current = null;
-        if (three && !closed && !moved && t - threeAt < LONG_PRESS_MS) eraseOldest();
-        ids.clear(); down.clear();
+        for (Finger f : fingers) if (f.stroke != null) strokes.add(f.stroke);
+        fingers.clear();
+        if (three && !consumed && !moved && t - threeAt < LONG_PRESS_MS) eraseOldest();
         three = false;
     }
 
     public void cancel() {
-        current = null;
-        ids.clear(); down.clear();
+        fingers.clear();
         three = false;
     }
 
     /**
      * Called {@link #LONG_PRESS_MS} after the third finger went down.
-     * @return true if the long press fired (the app should close).
+     * @return true if the long press fired (everything was cleared).
      */
     public boolean longPressCheck(long t) {
-        if (three && !closed && !moved && ids.size() == 3 && t - threeAt >= LONG_PRESS_MS) {
-            closed = true;
-            if (listener != null) listener.onClose();
+        if (three && !consumed && !moved && fingers.size() == 3 && t - threeAt >= LONG_PRESS_MS) {
+            consumed = true;
+            strokes.clear();
+            if (listener != null) listener.onClear();
             return true;
         }
         return false;
@@ -133,12 +185,23 @@ public final class Board {
                 s.pts.set(i + 1, s.pts.get(i + 1) * sy);
             }
         }
-        current = null;
+        cancel();
     }
 
-    private void add(int id, float x, float y) {
-        ids.add(id);
-        down.add(new float[]{x, y});
+    private boolean swipeDown() {
+        float dx = 0, dy = 0;
+        for (Finger f : fingers) {
+            dx += f.pos[0] - f.mark[0];
+            dy += f.pos[1] - f.mark[1];
+        }
+        dx /= fingers.size();
+        dy /= fingers.size();
+        return dy >= swipe && dy > Math.abs(dx);
+    }
+
+    private Finger find(int id) {
+        for (Finger f : fingers) if (f.id == id) return f;
+        return null;
     }
 
     private static void addPoint(Stroke s, float x, float y) {

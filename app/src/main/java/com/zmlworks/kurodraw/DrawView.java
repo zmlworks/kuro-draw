@@ -5,33 +5,69 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Typeface;
+import android.os.Build;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.WindowInsets;
 
-/** Black canvas that draws the board's white strokes and forwards touches to it. */
+/** Black canvas that draws the board's strokes, the small stats readout, and forwards touches. */
 public final class DrawView extends View {
     private static final float STROKE_DP = 4f;
+    private static final float SWIPE_DP = 90f;
     private final Board board;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint statsPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final Runnable longPress;
+    private final float density;
+    private int insetLeft, insetTop;
 
     public DrawView(Context c, Runnable onClose) {
         super(c);
-        float d = getResources().getDisplayMetrics().density;
-        board = new Board(ViewConfiguration.get(c).getScaledTouchSlop() * 3f, () -> {
-            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-            onClose.run();
-        });
-        paint.setColor(Color.WHITE);
+        density = getResources().getDisplayMetrics().density;
+        board = new Board(ViewConfiguration.get(c).getScaledTouchSlop() * 3f, SWIPE_DP * density,
+                new Board.Listener() {
+                    @Override public void onClear() {
+                        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    }
+                    @Override public void onClose() {
+                        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                        onClose.run();
+                    }
+                });
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(STROKE_DP * d);
+        paint.setStrokeWidth(STROKE_DP * density);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
-        longPress = () -> board.longPressCheck(android.os.SystemClock.uptimeMillis());
+        statsPaint.setColor(0xFF666666);
+        statsPaint.setTextSize(12 * getResources().getDisplayMetrics().scaledDensity);
+        statsPaint.setTypeface(Typeface.MONOSPACE);
+        longPress = () -> {
+            board.longPressCheck(android.os.SystemClock.uptimeMillis());
+            invalidate();
+        };
         setBackgroundColor(Color.BLACK);
+    }
+
+    @Override public WindowInsets onApplyWindowInsets(WindowInsets in) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Insets i = in.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            insetLeft = i.left;
+            insetTop = i.top;
+        } else {
+            insetLeft = in.getSystemWindowInsetLeft();
+            insetTop = in.getSystemWindowInsetTop();
+            if (Build.VERSION.SDK_INT >= 28 && in.getDisplayCutout() != null) {
+                insetLeft = Math.max(insetLeft, in.getDisplayCutout().getSafeInsetLeft());
+                insetTop = Math.max(insetTop, in.getDisplayCutout().getSafeInsetTop());
+            }
+        }
+        invalidate();
+        return in;
     }
 
     @Override protected void onSizeChanged(int nw, int nh, int ow, int oh) {
@@ -40,12 +76,16 @@ public final class DrawView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         for (Board.Stroke s : board.strokes()) draw(canvas, s);
-        if (board.current() != null) draw(canvas, board.current());
+        for (Board.Stroke s : board.active()) draw(canvas, s);
+        String stats = "線 " + board.strokeCount() + "  点 " + board.pointCount();
+        float pad = 10 * density;
+        canvas.drawText(stats, insetLeft + pad, insetTop + pad - statsPaint.ascent(), statsPaint);
     }
 
     private void draw(Canvas canvas, Board.Stroke s) {
         int n = s.pts.size();
         if (n < 2) return;
+        paint.setColor(s.color);
         float x0 = s.pts.get(0), y0 = s.pts.get(1);
         if (n == 2) { // dot
             canvas.drawPoint(x0, y0, paint);
@@ -80,7 +120,7 @@ public final class DrawView extends View {
                 break;
             }
             case MotionEvent.ACTION_POINTER_UP:
-                board.pointerUp(e.getPointerId(idx));
+                board.pointerUp(e.getPointerId(idx), e.getEventTime());
                 break;
             case MotionEvent.ACTION_UP:
                 board.up(e.getEventTime());

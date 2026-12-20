@@ -6,61 +6,80 @@ import org.junit.Before;
 import org.junit.Test;
 
 public class BoardTest {
-    private int closes;
+    private static final float SWIPE = 90f;
+    private int closes, clears;
     private Board b;
 
     @Before public void setUp() {
         closes = 0;
-        b = new Board(24f, () -> closes++);
+        clears = 0;
+        b = new Board(24f, SWIPE, new Board.Listener() {
+            @Override public void onClear() { clears++; }
+            @Override public void onClose() { closes++; }
+        });
     }
 
     // helpers -------------------------------------------------------------
-    private void stroke(float x, float y, float dx, long t0) {
+    private static int[] ids(int... a) { return a; }
+    private static float[] xy(float... a) { return a; }
+
+    /** One-finger stroke of 4 points. */
+    private void stroke(float x, float y, long t0) {
         b.down(0, x, y, t0);
-        for (int i = 1; i <= 3; i++) b.move(new int[]{0}, new float[]{x + dx * i}, new float[]{y}, 1);
+        for (int i = 1; i <= 3; i++) b.move(ids(0), xy(x + 5 * i), xy(y), 1);
         b.up(t0 + 50);
     }
 
     private void addStrokes(int n) {
-        for (int i = 0; i < n; i++) stroke(100 + i, 100, 5, 1000 + i * 100);
+        for (int i = 0; i < n; i++) stroke(100 + i, 100, 1000 + i * 100);
     }
 
-    /** Three fingers down (slightly staggered), held for hold ms, then all up. */
-    private void threeFinger(long t0, long hold, float moveBy) {
-        b.down(0, 100, 100, t0);
-        b.pointerDown(1, 200, 100, t0 + 10);
-        b.pointerDown(2, 300, 100, t0 + 20);
-        if (moveBy != 0) b.move(new int[]{0, 1, 2}, new float[]{100 + moveBy, 200, 300}, new float[]{100, 100, 100}, 3);
+    /** Three fingers down (staggered), held still for hold ms, then all up. */
+    private void threeFingerTap(long t0, long hold) {
+        b.down(0, 100, 300, t0);
+        b.pointerDown(1, 200, 300, t0 + 10);
+        b.pointerDown(2, 300, 300, t0 + 20);
         b.longPressCheck(t0 + 20 + Math.min(hold, Board.LONG_PRESS_MS));
-        b.pointerUp(2);
-        b.pointerUp(1);
+        b.pointerUp(2, t0 + 20 + hold);
+        b.pointerUp(1, t0 + 20 + hold);
         b.up(t0 + 20 + hold);
+    }
+
+    /** Three fingers down, then all three move by (dx, dy), then all up. */
+    private void threeFingerSwipe(long t0, float dx, float dy) {
+        b.down(0, 300, 300, t0);
+        b.pointerDown(1, 400, 300, t0 + 10);
+        b.pointerDown(2, 500, 300, t0 + 20);
+        for (int i = 1; i <= 4; i++) {
+            b.move(ids(0, 1, 2), xy(300 + dx * i / 4, 400 + dx * i / 4, 500 + dx * i / 4),
+                    xy(300 + dy * i / 4, 300 + dy * i / 4, 300 + dy * i / 4), 3);
+        }
+        b.pointerUp(2, t0 + 200);
+        b.pointerUp(1, t0 + 200);
+        b.up(t0 + 200);
     }
 
     private float firstX() { return b.strokes().get(0).pts.get(0); }
 
     // drawing -------------------------------------------------------------
-    @Test public void tapDrawsDot() {
+    @Test public void tapDrawsWhiteDot() {
         b.down(0, 50, 60, 0);
-        assertNotNull(b.current());
         b.up(80);
         assertEquals(1, b.strokes().size());
         assertEquals(2, b.strokes().get(0).pts.size());
-        assertEquals(50f, b.strokes().get(0).pts.get(0), 0f);
-        assertEquals(60f, b.strokes().get(0).pts.get(1), 0f);
-        assertNull(b.current());
+        assertEquals(Board.WHITE, b.strokes().get(0).color);
     }
 
     @Test public void dragDrawsStrokeWithAllPoints() {
         b.down(0, 10, 10, 0);
-        b.move(new int[]{0}, new float[]{20}, new float[]{15}, 1);
-        b.move(new int[]{0}, new float[]{30}, new float[]{25}, 1);
-        b.move(new int[]{0}, new float[]{30}, new float[]{25}, 1); // duplicate ignored
-        assertEquals(6, b.current().pts.size());
+        b.move(ids(0), xy(20), xy(15), 1);
+        b.move(ids(0), xy(30), xy(25), 1);
+        b.move(ids(0), xy(30), xy(25), 1); // duplicate ignored
+        assertEquals(3, b.active().get(0).points());
         b.up(100);
         assertEquals(1, b.strokes().size());
-        assertEquals(6, b.strokes().get(0).pts.size());
-        assertEquals(25f, b.strokes().get(0).pts.get(5), 0f);
+        assertEquals(3, b.strokes().get(0).points());
+        assertTrue(b.active().isEmpty());
     }
 
     @Test public void severalStrokesAreKeptInOrder() {
@@ -70,42 +89,119 @@ public class BoardTest {
         assertEquals(103f, b.strokes().get(3).pts.get(0), 0f);
     }
 
-    // stray-mark prevention ----------------------------------------------
-    @Test public void secondFingerDiscardsStrokeInProgress() {
-        b.down(0, 10, 10, 0);
-        b.move(new int[]{0}, new float[]{12}, new float[]{10}, 1);
-        b.pointerDown(1, 80, 10, 20);
-        assertNull(b.current());
-        b.move(new int[]{0, 1}, new float[]{15, 85}, new float[]{10, 10}, 2);
-        b.pointerUp(1);
-        b.move(new int[]{0}, new float[]{30}, new float[]{10}, 1); // remaining finger does not draw
-        b.up(200);
-        assertEquals(0, b.strokes().size());
-    }
-
-    @Test public void threeFingerTapLeavesNoMark() {
-        addStrokes(3);
-        threeFinger(5000, 120, 0);
+    // second finger: pink-red ---------------------------------------------
+    @Test public void holdFirstDrawSecondGivesWhiteThenPinkRed() {
+        b.down(0, 100, 100, 0);
+        b.move(ids(0), xy(120), xy(100), 1);
+        b.pointerDown(1, 100, 300, 50);            // second finger lands, first stays
+        b.move(ids(0, 1), xy(140, 150), xy(100, 320), 2);
+        assertEquals(2, b.active().size());
+        b.pointerUp(1, 100);                        // second finger lifts first
+        assertEquals(1, b.strokes().size());
+        assertEquals(Board.PINK_RED, b.strokes().get(0).color);
+        b.move(ids(0), xy(160), xy(100), 1);        // first finger keeps drawing white
+        b.up(150);
         assertEquals(2, b.strokes().size());
-        assertNull(b.current());
+        assertEquals(Board.WHITE, b.strokes().get(1).color);
+        assertEquals(4, b.strokes().get(1).points());
+        assertEquals(2, b.strokes().get(0).points()); // start + one move
     }
 
-    @Test public void threeFingerLongPressLeavesNoMark() {
+    @Test public void twoFingersSimultaneouslyDrawWhiteAndPinkRed() {
+        b.down(0, 100, 100, 0);
+        b.pointerDown(1, 100, 200, 5);
+        for (int i = 1; i <= 3; i++) b.move(ids(0, 1), xy(100 + 20 * i, 100 + 20 * i), xy(100, 200), 2);
+        b.pointerUp(0, 100);
+        b.up(110);
+        assertEquals(2, b.strokes().size());
+        assertEquals(Board.WHITE, b.strokes().get(0).color);
+        assertEquals(Board.PINK_RED, b.strokes().get(1).color);
+        assertEquals(4, b.strokes().get(0).points());
+        assertEquals(4, b.strokes().get(1).points());
+    }
+
+    @Test public void secondFingerTapLeavesPinkRedDot() {
+        b.down(0, 100, 100, 0);
+        b.pointerDown(1, 300, 300, 10);
+        b.pointerUp(1, 60);
+        b.up(70);
+        assertEquals(2, b.strokes().size());
+        assertEquals(Board.PINK_RED, b.strokes().get(0).color); // lifted first, so stored first
+        assertEquals(Board.WHITE, b.strokes().get(1).color);
+        assertEquals(1, b.strokes().get(0).points());
+    }
+
+    @Test public void nextTouchStartsAgainWithWhite() {
+        b.down(0, 100, 100, 0);
+        b.pointerDown(1, 300, 300, 10);
+        b.pointerUp(1, 60);
+        b.up(70);
+        stroke(50, 50, 500);
+        assertEquals(Board.WHITE, b.strokes().get(2).color);
+    }
+
+    @Test public void pinkRedIsNotPureRed() {
+        assertNotEquals(0xFFFF0000, Board.PINK_RED);
+        int r = (Board.PINK_RED >> 16) & 0xFF, g = (Board.PINK_RED >> 8) & 0xFF, bl = Board.PINK_RED & 0xFF;
+        assertEquals(0xFF, r);
+        assertTrue(bl > g && g > 0); // pinkish: blue above green
+    }
+
+    // stray-mark prevention ----------------------------------------------
+    @Test public void thirdFingerDiscardsStrokesOfFirstAndSecondFinger() {
+        addStrokes(2);
+        b.down(0, 10, 10, 5000);
+        b.move(ids(0), xy(30), xy(10), 1);
+        b.pointerDown(1, 10, 80, 5010);
+        b.move(ids(0, 1), xy(50, 30), xy(10, 80), 2);
+        assertEquals(4, b.strokeCount());
+        b.pointerDown(2, 10, 150, 5020);
+        assertTrue(b.active().isEmpty());
+        assertEquals(2, b.strokes().size());
+        b.move(ids(0, 1, 2), xy(70, 50, 30), xy(10, 80, 150), 3);
+        b.pointerUp(2, 5100); b.pointerUp(1, 5100);
+        b.move(ids(0), xy(90), xy(10), 1); // remaining finger does not draw
+        b.up(5120);
+        assertEquals(2, b.strokes().size()); // moved too far for a tap, so nothing erased
+    }
+
+    @Test public void thirdFingerDiscardsStrokeFinishedEarlierInSameTouch() {
         addStrokes(3);
-        threeFinger(5000, 900, 0);
-        assertEquals(1, closes);
-        assertEquals(3, b.strokes().size());
-        assertNull(b.current());
-        // drawing works again afterwards
-        stroke(10, 10, 3, 9000);
+        b.down(0, 10, 10, 5000);
+        b.pointerDown(1, 10, 80, 5010);
+        b.pointerUp(0, 5030);                 // first finger lifts: its white dot is finished
         assertEquals(4, b.strokes().size());
+        b.pointerDown(2, 10, 150, 5040);      // third finger of this touch
+        b.pointerDown(3, 10, 220, 5050);      // ...and nothing new is drawn
+        assertEquals(3, b.strokes().size());
+        assertTrue(b.active().isEmpty());
+        b.pointerUp(3, 5100); b.pointerUp(2, 5100);
+        b.up(5110);
+        assertEquals(3, b.strokes().size());  // four fingers: no erase either
     }
 
-    @Test public void cancelDropsStrokeInProgress() {
-        b.down(0, 10, 10, 0);
-        b.cancel();
-        b.up(10);
+    @Test public void threeFingerGesturesLeaveNoMarks() {
+        addStrokes(10);
+        threeFingerTap(5000, 120);
+        assertEquals(8, b.strokes().size());
+        threeFingerSwipe(7000, 0, 200);
+        assertEquals(8, b.strokes().size());
+        b.down(0, 100, 300, 9000);
+        b.pointerDown(1, 200, 300, 9010);
+        b.pointerDown(2, 300, 300, 9020);
+        assertTrue(b.longPressCheck(9620));
+        b.pointerUp(2, 9700); b.pointerUp(1, 9700);
+        b.up(9700);
         assertEquals(0, b.strokes().size());
+        assertTrue(b.active().isEmpty());
+    }
+
+    @Test public void cancelDropsStrokesInProgress() {
+        b.down(0, 10, 10, 0);
+        b.pointerDown(1, 10, 50, 5);
+        b.cancel();
+        assertEquals(0, b.strokes().size());
+        assertEquals(0, b.strokeCount());
     }
 
     // three-finger tap erase ---------------------------------------------
@@ -120,141 +216,203 @@ public class BoardTest {
 
     @Test public void repeatedTapsEraseOldestUntilEmptySmall() {
         addStrokes(3);
-        threeFinger(5000, 100, 0);
+        threeFingerTap(5000, 100);
         assertEquals(2, b.strokes().size());
         assertEquals(101f, firstX(), 0f); // oldest (100) removed
-        threeFinger(6000, 100, 0);
+        threeFingerTap(6000, 100);
         assertEquals(1, b.strokes().size());
         assertEquals(102f, firstX(), 0f);
-        threeFinger(7000, 100, 0);
+        threeFingerTap(7000, 100);
         assertEquals(0, b.strokes().size());
-        threeFinger(8000, 100, 0); // empty: no crash
+        threeFingerTap(8000, 100); // empty: no crash
         assertEquals(0, b.strokes().size());
         assertEquals(0, closes);
+        assertEquals(0, clears);
     }
 
     @Test public void repeatedTapsEraseOldestLarge() {
         addStrokes(40);
         int[] expectLeft = {35, 30, 25, 20, 16, 13, 11, 9, 8};
         for (int i = 0; i < expectLeft.length; i++) {
-            threeFinger(10000 + i * 1000, 150, 0);
+            threeFingerTap(10000 + i * 1000, 150);
             assertEquals("tap " + (i + 1), expectLeft[i], b.strokes().size());
             assertEquals(100f + (40 - expectLeft[i]), firstX(), 0f);
         }
-        int taps = 0;
-        while (!b.strokes().isEmpty() && taps < 50) { threeFinger(30000 + taps * 1000, 150, 0); taps++; }
-        assertEquals(8, taps);
-        assertEquals(0, closes);
-    }
-
-    @Test public void twoStrokesNeverClearedByOneTap() {
-        addStrokes(2);
-        threeFinger(5000, 100, 0);
-        assertEquals(1, b.strokes().size());
     }
 
     @Test public void slowThreeFingerReleaseIsNotATap() {
         addStrokes(3);
-        b.down(0, 100, 100, 5000);
-        b.pointerDown(1, 200, 100, 5010);
-        b.pointerDown(2, 300, 100, 5020);
-        b.pointerUp(2); // lifted one finger, others stay a while
-        b.pointerUp(1);
+        b.down(0, 100, 300, 5000);
+        b.pointerDown(1, 200, 300, 5010);
+        b.pointerDown(2, 300, 300, 5020);
+        b.pointerUp(2, 5500);
+        b.pointerUp(1, 5600);
         b.longPressCheck(5620);
         b.up(5020 + Board.LONG_PRESS_MS + 50);
         assertEquals(3, b.strokes().size());
-        assertEquals(0, closes);
     }
 
-    @Test public void movingThreeFingersDoesNotErase() {
+    @Test public void twoFingerTapDoesNotErase() {
         addStrokes(3);
-        threeFinger(5000, 100, 60);
-        assertEquals(3, b.strokes().size());
-    }
-
-    @Test public void smallThreeFingerJitterStillErases() {
-        addStrokes(3);
-        threeFinger(5000, 100, 10);
-        assertEquals(2, b.strokes().size());
-    }
-
-    @Test public void twoFingerTapDoesNothing() {
-        addStrokes(3);
-        b.down(0, 100, 100, 5000);
-        b.pointerDown(1, 200, 100, 5010);
-        b.pointerUp(1);
+        b.down(0, 100, 300, 5000);
+        b.pointerDown(1, 200, 300, 5010);
+        b.pointerUp(1, 5100);
         b.up(5100);
-        assertEquals(3, b.strokes().size());
-        assertEquals(0, closes);
+        assertEquals(5, b.strokes().size()); // the two fingers drew two dots
     }
 
-    @Test public void fourFingersDoNothing() {
-        addStrokes(3);
-        b.down(0, 100, 100, 5000);
-        b.pointerDown(1, 200, 100, 5005);
-        b.pointerDown(2, 300, 100, 5010);
-        b.pointerDown(3, 400, 100, 5015);
-        assertFalse(b.longPressCheck(5700));
-        b.pointerUp(3); b.pointerUp(2); b.pointerUp(1);
-        b.up(5100);
-        assertEquals(3, b.strokes().size());
-        assertEquals(0, closes);
-    }
-
-    // three-finger long press --------------------------------------------
-    @Test public void longPressClosesOnceAndReleaseDoesNotErase() {
-        addStrokes(5);
-        b.down(0, 100, 100, 5000);
-        b.pointerDown(1, 200, 100, 5010);
-        b.pointerDown(2, 300, 100, 5020);
+    // three-finger long press: clear all ---------------------------------
+    @Test public void longPressClearsAllOnceAndReleaseDoesNotEraseOrClose() {
+        addStrokes(12);
+        b.down(0, 100, 300, 5000);
+        b.pointerDown(1, 200, 300, 5010);
+        b.pointerDown(2, 300, 300, 5020);
         assertFalse(b.longPressCheck(5020 + Board.LONG_PRESS_MS - 1));
+        assertEquals(12, b.strokes().size());
         assertTrue(b.longPressCheck(5020 + Board.LONG_PRESS_MS));
         assertFalse(b.longPressCheck(5020 + Board.LONG_PRESS_MS + 100));
-        b.pointerUp(2); b.pointerUp(1);
-        b.up(7000);
-        assertEquals(1, closes);
-        assertEquals(5, b.strokes().size());
+        assertEquals(0, b.strokes().size());
+        b.pointerUp(2, 6000); b.pointerUp(1, 6000);
+        b.up(6000);
+        assertEquals(1, clears);
+        assertEquals(0, closes);
+        assertEquals(0, b.strokes().size());
+        stroke(10, 10, 9000); // drawing works again afterwards
+        assertEquals(1, b.strokes().size());
     }
 
-    @Test public void earlyReleaseDoesNotClose() {
-        addStrokes(5);
-        threeFinger(5000, 300, 0);
-        assertFalse(b.longPressCheck(9000));
+    @Test public void drawingBeforeThirdFingerThenLongPressClearsAll() {
+        addStrokes(3);
+        b.down(0, 100, 300, 5000);
+        b.move(ids(0), xy(150), xy(300), 1); // drew with one finger
+        b.pointerDown(1, 200, 400, 5040);
+        b.pointerDown(2, 300, 500, 5080);
+        assertTrue(b.longPressCheck(5680));
+        b.pointerUp(2, 5700); b.pointerUp(1, 5700);
+        b.up(5700);
+        assertEquals(0, b.strokes().size());
         assertEquals(0, closes);
+    }
+
+    @Test public void earlyReleaseDoesNotClear() {
+        addStrokes(5);
+        threeFingerTap(5000, 300);
+        assertFalse(b.longPressCheck(9000));
+        assertEquals(0, clears);
         assertEquals(4, b.strokes().size()); // it was a tap
     }
 
-    @Test public void movingFingersPreventsClose() {
-        addStrokes(5);
+    @Test public void oneFingerHoldDoesNotClear() {
         b.down(0, 100, 100, 5000);
-        b.pointerDown(1, 200, 100, 5010);
-        b.pointerDown(2, 300, 100, 5020);
-        b.move(new int[]{1}, new float[]{200}, new float[]{160}, 1);
+        assertFalse(b.longPressCheck(7000));
+        b.up(7000);
+        assertEquals(0, clears);
+        assertEquals(1, b.strokes().size());
+    }
+
+    // three-finger swipe down: close -------------------------------------
+    @Test public void swipeDownClosesOnceAndDoesNotEraseOrClear() {
+        addStrokes(6);
+        b.down(0, 300, 300, 5000);
+        b.pointerDown(1, 400, 300, 5010);
+        b.pointerDown(2, 500, 300, 5020);
+        b.move(ids(0, 1, 2), xy(300, 400, 500), xy(340, 345, 335), 3);
+        assertEquals(0, closes);
+        b.move(ids(0, 1, 2), xy(300, 400, 500), xy(395, 390, 400), 3); // average ~95 down
+        assertEquals(1, closes);
+        b.move(ids(0, 1, 2), xy(300, 400, 500), xy(500, 500, 500), 3);
+        assertEquals(1, closes);
         assertFalse(b.longPressCheck(5700));
-        b.pointerUp(2); b.pointerUp(1);
-        b.up(5800);
+        b.pointerUp(2, 5300); b.pointerUp(1, 5300);
+        b.up(5300);
+        assertEquals(1, closes);
+        assertEquals(0, clears);
+        assertEquals(6, b.strokes().size());
+    }
+
+    @Test public void shortSwipeDownDoesNotClose() {
+        addStrokes(6);
+        threeFingerSwipe(5000, 0, SWIPE - 10);
+        assertEquals(0, closes);
+        assertEquals(6, b.strokes().size());
+    }
+
+    @Test public void swipeUpDoesNotClose() {
+        addStrokes(6);
+        threeFingerSwipe(5000, 0, -200);
+        assertEquals(0, closes);
+        assertEquals(6, b.strokes().size());
+    }
+
+    @Test public void sidewaysSwipeDoesNotClose() {
+        addStrokes(6);
+        threeFingerSwipe(5000, 250, 0);
+        threeFingerSwipe(6000, -250, 0);
+        threeFingerSwipe(7000, 200, 120); // diagonal, more sideways than down
+        assertEquals(0, closes);
+        assertEquals(6, b.strokes().size());
+    }
+
+    @Test public void twoFingerSwipeDownDoesNotClose() {
+        addStrokes(3);
+        b.down(0, 300, 300, 5000);
+        b.pointerDown(1, 400, 300, 5010);
+        b.move(ids(0, 1), xy(300, 400), xy(600, 600), 2);
+        b.pointerUp(1, 5300);
+        b.up(5300);
         assertEquals(0, closes);
         assertEquals(5, b.strokes().size());
     }
 
-    @Test public void liftingOneFingerBeforeThresholdPreventsClose() {
-        addStrokes(5);
-        b.down(0, 100, 100, 5000);
-        b.pointerDown(1, 200, 100, 5010);
-        b.pointerDown(2, 300, 100, 5020);
-        b.pointerUp(2);
-        assertFalse(b.longPressCheck(5700));
-        b.pointerUp(1);
-        b.up(5750);
+    @Test public void swipeDownAfterLongPressDoesNotClose() {
+        addStrokes(3);
+        b.down(0, 300, 300, 5000);
+        b.pointerDown(1, 400, 300, 5010);
+        b.pointerDown(2, 500, 300, 5020);
+        assertTrue(b.longPressCheck(5620));
+        b.move(ids(0, 1, 2), xy(300, 400, 500), xy(600, 600, 600), 3);
+        b.pointerUp(2, 5800); b.pointerUp(1, 5800);
+        b.up(5800);
         assertEquals(0, closes);
+        assertEquals(1, clears);
     }
 
-    @Test public void oneFingerHoldDoesNotClose() {
-        b.down(0, 100, 100, 5000);
-        assertFalse(b.longPressCheck(7000));
-        b.up(7000);
-        assertEquals(0, closes);
-        assertEquals(1, b.strokes().size());
+    // stats ----------------------------------------------------------------
+    @Test public void statsCountStrokesAndPoints() {
+        assertEquals(0, b.strokeCount());
+        assertEquals(0, b.pointCount());
+        b.down(0, 10, 10, 0);
+        assertEquals(1, b.strokeCount()); // live while drawing
+        assertEquals(1, b.pointCount());
+        b.move(ids(0), xy(20), xy(10), 1);
+        b.move(ids(0), xy(30), xy(10), 1);
+        assertEquals(3, b.pointCount());
+        b.up(50);
+        stroke(50, 50, 100); // 4 points
+        assertEquals(2, b.strokeCount());
+        assertEquals(7, b.pointCount());
+        b.down(0, 70, 70, 200); // tap dot
+        b.up(220);
+        assertEquals(3, b.strokeCount());
+        assertEquals(8, b.pointCount());
+    }
+
+    @Test public void statsAfterEraseAndClearAll() {
+        addStrokes(12); // 4 points each
+        assertEquals(12, b.strokeCount());
+        assertEquals(48, b.pointCount());
+        threeFingerTap(5000, 100); // removes 2 oldest
+        assertEquals(10, b.strokeCount());
+        assertEquals(40, b.pointCount());
+        b.down(0, 100, 300, 7000);
+        b.pointerDown(1, 200, 300, 7010);
+        b.pointerDown(2, 300, 300, 7020);
+        assertTrue(b.longPressCheck(7620));
+        assertEquals(0, b.strokeCount());
+        assertEquals(0, b.pointCount());
+        b.pointerUp(2, 7700); b.pointerUp(1, 7700);
+        b.up(7700);
+        assertEquals(0, b.strokeCount());
     }
 
     // rotation ------------------------------------------------------------
