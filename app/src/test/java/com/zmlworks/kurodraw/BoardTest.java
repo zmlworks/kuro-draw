@@ -165,21 +165,6 @@ public class BoardTest {
         assertEquals(2, b.strokes().size()); // moved too far for a tap, so nothing erased
     }
 
-    @Test public void thirdFingerDiscardsStrokeFinishedEarlierInSameTouch() {
-        addStrokes(3);
-        b.down(0, 10, 10, 5000);
-        b.pointerDown(1, 10, 80, 5010);
-        b.pointerUp(0, 5030);                 // first finger lifts: its white dot is finished
-        assertEquals(4, b.strokes().size());
-        b.pointerDown(2, 10, 150, 5040);      // third finger of this touch
-        b.pointerDown(3, 10, 220, 5050);      // ...and nothing new is drawn
-        assertEquals(3, b.strokes().size());
-        assertTrue(b.active().isEmpty());
-        b.pointerUp(3, 5100); b.pointerUp(2, 5100);
-        b.up(5110);
-        assertEquals(3, b.strokes().size());  // four fingers: no erase either
-    }
-
     @Test public void threeFingerGesturesLeaveNoMarks() {
         addStrokes(10);
         threeFingerTap(5000, 120);
@@ -202,6 +187,158 @@ public class BoardTest {
         b.cancel();
         assertEquals(0, b.strokes().size());
         assertEquals(0, b.strokeCount());
+    }
+
+
+    // second finger lifted and put down again (the reported bug) ----------
+    private void redStroke(int id, float x, float y, long t0) {
+        b.pointerDown(id, x, y, t0);
+        for (int i = 1; i <= 3; i++) b.move(ids(0, id), xy(100, x + 10 * i), xy(100, y + 5 * i), 2);
+        b.pointerUp(id, t0 + 100);
+    }
+
+    private void checkRedStrokes(int expectedTotal, int red) {
+        assertEquals(expectedTotal, b.strokes().size());
+        int n = 0;
+        for (Board.Stroke s : b.strokes()) if (s.color == Board.PINK_RED) n++;
+        assertEquals(red, n);
+    }
+
+    @Test public void holdingFirstFingerAndDrawingFourRedStrokes() {
+        b.down(0, 100, 100, 1000);                  // finger 1 held down (white)
+        for (int k = 0; k < 4; k++) {
+            redStroke(1 + k, 300, 200 + 60 * k, 1500 + k * 700); // finger 2 draws, lifts, draws again
+            checkRedStrokes(k + 1, k + 1);          // white stroke of finger 1 still in progress
+            assertEquals(k + 2, b.strokeCount());
+            assertEquals(1 + 4 * (k + 1), b.pointCount());
+            assertEquals(1, b.active().size());
+            assertEquals(Board.WHITE, b.active().get(0).color);
+        }
+        b.move(ids(0), xy(130), xy(100), 1);        // finger 1 can still draw white
+        b.up(5000);
+        assertEquals(5, b.strokes().size());
+        assertEquals(Board.WHITE, b.strokes().get(4).color);
+        assertEquals(2, b.strokes().get(4).points());
+        assertEquals(5, b.strokeCount());
+        assertEquals(18, b.pointCount());
+        for (int i = 0; i < 4; i++) {
+            assertEquals(Board.PINK_RED, b.strokes().get(i).color);
+            assertEquals(4, b.strokes().get(i).points());
+        }
+    }
+
+    @Test public void secondRedStrokeIsNotTreatedAsThreeFingers() {
+        b.down(0, 100, 100, 1000);
+        redStroke(1, 300, 200, 1500);
+        b.pointerDown(2, 300, 400, 2500);           // second finger down again
+        assertEquals(1, b.active().size() - 1);     // finger 1 + new red stroke
+        assertEquals(Board.PINK_RED, b.active().get(1).color);
+        b.move(ids(0, 2), xy(100, 340), xy(100, 420), 2);
+        b.pointerUp(2, 2700);
+        b.up(2800);
+        assertEquals(3, b.strokes().size());       // white + 2 red, nothing erased
+        assertEquals(Board.PINK_RED, b.strokes().get(0).color);
+        assertEquals(Board.PINK_RED, b.strokes().get(1).color);
+        assertEquals(2, b.strokes().get(1).points());
+        assertEquals(Board.WHITE, b.strokes().get(2).color);
+    }
+
+    @Test public void repeatedSecondFingerTapsLeaveRedDots() {
+        b.down(0, 100, 100, 1000);
+        for (int k = 0; k < 3; k++) {
+            b.pointerDown(1 + k, 300, 200 + 50 * k, 1500 + k * 500);
+            b.pointerUp(1 + k, 1560 + k * 500);
+        }
+        b.up(4000);
+        checkRedStrokes(4, 3);
+    }
+
+    @Test public void liftFirstFingerWhileSecondStaysThenNewStroke() {
+        b.down(0, 100, 100, 1000);                  // finger 1 white
+        b.pointerDown(1, 300, 300, 1100);           // finger 2 red
+        b.move(ids(0, 1), xy(120, 320), xy(100, 300), 2);
+        b.pointerUp(0, 1200);                      // finger 1 lifts, finger 2 stays
+        assertEquals(1, b.strokes().size());
+        assertEquals(Board.WHITE, b.strokes().get(0).color);
+        b.move(ids(1), xy(340), xy(300), 1);        // finger 2 keeps drawing red
+        b.pointerDown(2, 100, 500, 1300);           // a finger lands again: second finger on screen -> red
+        assertEquals(2, b.active().size());
+        assertEquals(Board.PINK_RED, b.active().get(1).color);
+        b.pointerUp(2, 1400);
+        b.up(1500);
+        assertEquals(3, b.strokes().size());
+        assertEquals(Board.PINK_RED, b.strokes().get(1).color); // the finger that landed again, lifted first
+        assertEquals(1, b.strokes().get(1).points());
+        assertEquals(Board.PINK_RED, b.strokes().get(2).color);
+        assertEquals(3, b.strokes().get(2).points());
+        stroke(50, 50, 3000);                      // all lifted: next touch starts white again
+        assertEquals(Board.WHITE, b.strokes().get(3).color);
+    }
+
+    // three simultaneous fingers ------------------------------------------
+    @Test public void staggeredThreeFingerLandingLeavesNoMarks() {
+        addStrokes(3);
+        b.down(0, 10, 10, 5000);                    // finger 1
+        b.pointerDown(1, 10, 80, 5060);             // finger 2
+        b.pointerUp(0, 5090);                      // finger 1 bounces off: its white dot is finished
+        b.pointerDown(2, 10, 150, 5120);           // finger 3: fingers 2 and 3 down
+        b.pointerDown(0, 10, 20, 5150);            // finger 1 again: three fingers down together
+        assertTrue(b.active().isEmpty());
+        assertEquals(3, b.strokes().size());       // the bounced dot and the other landing strokes are gone
+        b.pointerUp(2, 5250); b.pointerUp(1, 5250);
+        b.up(5260);
+        assertEquals(2, b.strokes().size());       // three-finger tap erased the oldest
+        assertEquals(0, closes);
+    }
+
+    @Test public void threeFingerLandingDiscardsRecentButKeepsIntentionalStrokes() {
+        addStrokes(3);
+        b.down(0, 100, 100, 5000);                  // finger 1 held
+        redStroke(1, 300, 200, 5300);
+        redStroke(2, 300, 300, 5800);
+        redStroke(3, 300, 400, 6300);               // finished at 6400
+        assertEquals(6, b.strokes().size());
+        b.pointerDown(4, 500, 500, 6900);           // second finger down again
+        b.pointerDown(5, 600, 500, 6910);           // third finger lands 500 ms after the last red stroke
+        assertEquals(6, b.strokes().size());       // intentional red strokes kept
+        assertTrue(b.active().isEmpty());          // held finger 1's stroke discarded
+        b.longPressCheck(7510);                    // held: clears all
+        b.pointerUp(5, 7600); b.pointerUp(4, 7600);
+        b.up(7600);
+        assertEquals(0, b.strokes().size());
+        assertEquals(1, clears);
+        assertEquals(0, closes);
+    }
+
+    @Test public void intentionalRedStrokesKeptAfterThreeFingerTap() {
+        addStrokes(2);
+        b.down(0, 100, 100, 5000);
+        redStroke(1, 300, 200, 5300);
+        redStroke(2, 300, 300, 5800);
+        redStroke(3, 300, 400, 6300);
+        b.pointerDown(4, 500, 500, 7000);
+        b.pointerDown(5, 600, 500, 7010);           // three fingers down together
+        b.pointerUp(5, 7100); b.pointerUp(4, 7100);
+        b.up(7110);                                // three-finger tap: 5 strokes -> removes 1 oldest
+        assertEquals(4, b.strokes().size());
+        int red = 0;
+        for (Board.Stroke s : b.strokes()) if (s.color == Board.PINK_RED) red++;
+        assertEquals(3, red);
+    }
+
+    @Test public void threeFingerSwipeDownAfterRedStrokesKeepsThemAndCloses() {
+        addStrokes(2);
+        b.down(0, 300, 300, 5000);
+        redStroke(1, 600, 200, 5300);
+        redStroke(2, 600, 300, 5800);
+        b.pointerDown(3, 500, 300, 6500);
+        b.pointerDown(4, 700, 300, 6510);           // fingers 0, 3, 4 down: three at once
+        b.move(ids(0, 3, 4), xy(300, 500, 700), xy(450, 450, 450), 3);
+        assertEquals(1, closes);
+        b.pointerUp(4, 6700); b.pointerUp(3, 6700);
+        b.up(6700);
+        assertEquals(4, b.strokes().size());
+        assertTrue(b.active().isEmpty());
     }
 
     // three-finger tap erase ---------------------------------------------

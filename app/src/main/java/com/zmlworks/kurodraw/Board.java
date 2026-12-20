@@ -8,9 +8,10 @@ import java.util.List;
  *
  * <ul>
  *   <li>The first finger of a touch draws white, the second finger draws pink-red (a tap leaves a dot).</li>
- *   <li>When a third finger touches, every stroke started during this touch (finished or not) is
- *       discarded and nothing is drawn until every finger has lifted, so three-finger gestures
- *       never leave stray marks.</li>
+ *   <li>When three fingers are on the screen at once, strokes still being drawn and strokes finished
+ *       within the last {@link #LANDING_MS} (stray marks from the fingers landing one after another)
+ *       are discarded, and nothing is drawn until every finger has lifted. Strokes finished earlier
+ *       stay.</li>
  *   <li>Three-finger tap (all up within {@link #LONG_PRESS_MS}, little movement) erases the oldest
  *       strokes: 1 stroke when fewer than 10 are on screen, otherwise strokes/5, at most 5.</li>
  *   <li>Three-finger long press (three fingers held {@link #LONG_PRESS_MS}) clears everything.</li>
@@ -23,6 +24,7 @@ public final class Board {
     public static final int MAX_ERASE = 5;
     public static final int WHITE = 0xFFFFFFFF;
     public static final int PINK_RED = 0xFFFF5577;
+    public static final long LANDING_MS = 200;
 
     public interface Listener {
         void onClear();
@@ -33,6 +35,7 @@ public final class Board {
     public static final class Stroke {
         public final List<Float> pts = new ArrayList<>();
         public final int color;
+        long finished;
         Stroke(int color) { this.color = color; }
         public int points() { return pts.size() / 2; }
     }
@@ -54,9 +57,7 @@ public final class Board {
     private final Listener listener;
     private final float slop, swipe;
 
-    private int gestureMark;      // strokes.size() when this touch began
-    private int downs;            // fingers that went down during this touch
-    private boolean blocked;      // third finger arrived: no more drawing in this touch
+    private boolean blocked;      // three fingers were on the screen at once: no more drawing in this touch
     private boolean three;        // exactly three fingers took part in this touch
     private boolean moved;        // after the third finger landed, some finger moved beyond slop
     private boolean consumed;     // long press or swipe down already acted
@@ -89,31 +90,31 @@ public final class Board {
     public void down(int id, float x, float y, long t) {
         if (!fingers.isEmpty()) cancel(); // missed the previous end; start clean
         fingers.clear();
-        gestureMark = strokes.size();
-        downs = 0; blocked = false; three = false; moved = false; consumed = false;
+        blocked = false; three = false; moved = false; consumed = false;
         pointerDown(id, x, y, t);
     }
 
     public void pointerDown(int id, float x, float y, long t) {
         Finger f = new Finger(id, x, y);
         fingers.add(f);
-        downs++;
-        if (downs <= 2 && !blocked) {
-            f.stroke = new Stroke(downs == 1 ? WHITE : PINK_RED);
+        // Only fingers on the screen at the same time count: a second finger lifted and put down
+        // again is still the second finger.
+        if (fingers.size() <= 2 && !blocked) {
+            f.stroke = new Stroke(fingers.size() == 1 ? WHITE : PINK_RED);
             addPoint(f.stroke, x, y);
         }
-        if (downs == 3) {
+        if (fingers.size() == 3) {
             blocked = true;
             three = true;
             threeAt = t;
-            if (gestureMark < strokes.size()) strokes.subList(gestureMark, strokes.size()).clear();
+            strokes.removeIf(s -> t - s.finished <= LANDING_MS);
             for (Finger g : fingers) {
                 g.stroke = null;
                 g.mark[0] = g.pos[0];
                 g.mark[1] = g.pos[1];
             }
         }
-        if (downs > 3) three = false; // four or more fingers: ignore
+        if (fingers.size() > 3) three = false; // four or more fingers: ignore
     }
 
     public void move(int[] pids, float[] xs, float[] ys, int n) {
@@ -135,13 +136,13 @@ public final class Board {
     public void pointerUp(int id, long t) {
         Finger f = find(id);
         if (f == null) return;
-        if (f.stroke != null) strokes.add(f.stroke);
+        finish(f, t);
         fingers.remove(f);
     }
 
     /** The last finger lifted. */
     public void up(long t) {
-        for (Finger f : fingers) if (f.stroke != null) strokes.add(f.stroke);
+        for (Finger f : fingers) finish(f, t);
         fingers.clear();
         if (three && !consumed && !moved && t - threeAt < LONG_PRESS_MS) eraseOldest();
         three = false;
@@ -197,6 +198,12 @@ public final class Board {
         dx /= fingers.size();
         dy /= fingers.size();
         return dy >= swipe && dy > Math.abs(dx);
+    }
+
+    private void finish(Finger f, long t) {
+        if (f.stroke == null) return;
+        f.stroke.finished = t;
+        strokes.add(f.stroke);
     }
 
     private Finger find(int id) {
