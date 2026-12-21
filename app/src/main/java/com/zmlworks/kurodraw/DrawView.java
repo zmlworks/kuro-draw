@@ -33,6 +33,9 @@ public final class DrawView extends View {
                     @Override public void onClear() {
                         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                     }
+                    @Override public void onEraseOldest() {
+                        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    }
                     @Override public void onClose() {
                         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                         onClose.run();
@@ -117,6 +120,7 @@ public final class DrawView extends View {
                 float[] xs = new float[n], ys = new float[n];
                 for (int i = 0; i < n; i++) { ids[i] = e.getPointerId(i); xs[i] = e.getX(i); ys[i] = e.getY(i); }
                 board.move(ids, xs, ys, n);
+                if (board.consumed()) removeCallbacks(longPress);
                 break;
             }
             case MotionEvent.ACTION_POINTER_UP:

@@ -12,8 +12,11 @@ import java.util.List;
  *       within the last {@link #LANDING_MS} (stray marks from the fingers landing one after another)
  *       are discarded, and nothing is drawn until every finger has lifted. Strokes finished earlier
  *       stay.</li>
- *   <li>Three-finger tap (all up within {@link #LONG_PRESS_MS}, little movement) erases the oldest
- *       strokes: 1 stroke when fewer than 10 are on screen, otherwise strokes/5, at most 5.</li>
+ *   <li>Three-finger tap (all up within {@link #LONG_PRESS_MS}, little movement) undoes the last
+ *       stroke.</li>
+ *   <li>Three-finger swipe up (three fingers move up together by {@code swipePx}, more up than
+ *       sideways) erases the oldest strokes: 1 stroke when fewer than 10 are on screen, otherwise
+ *       strokes/5, at most 5.</li>
  *   <li>Three-finger long press (three fingers held {@link #LONG_PRESS_MS}) clears everything.</li>
  *   <li>Three-finger swipe down (three fingers move down together by {@code swipePx}, more down
  *       than sideways) closes the app.</li>
@@ -29,6 +32,7 @@ public final class Board {
     public interface Listener {
         void onClear();
         void onClose();
+        void onEraseOldest();
     }
 
     /** One stroke: x0, y0, x1, y1, ... plus its color. */
@@ -70,6 +74,9 @@ public final class Board {
     }
 
     public List<Stroke> strokes() { return strokes; }
+
+    /** True once the long press, swipe down or swipe up of this three-finger gesture has acted. */
+    public boolean consumed() { return consumed; }
 
     /** Strokes being drawn right now, in the order they started. */
     public List<Stroke> active() {
@@ -126,9 +133,15 @@ public final class Board {
             if (f.stroke != null) addPoint(f.stroke, xs[i], ys[i]);
             if (three && Math.hypot(xs[i] - f.mark[0], ys[i] - f.mark[1]) > slop) moved = true;
         }
-        if (three && !consumed && fingers.size() == 3 && swipeDown()) {
-            consumed = true;
-            if (listener != null) listener.onClose();
+        if (three && !consumed && fingers.size() == 3) {
+            if (swipeDown()) {
+                consumed = true;
+                if (listener != null) listener.onClose();
+            } else if (swipeUp()) {
+                consumed = true;
+                eraseOldest();
+                if (listener != null) listener.onEraseOldest();
+            }
         }
     }
 
@@ -144,7 +157,7 @@ public final class Board {
     public void up(long t) {
         for (Finger f : fingers) finish(f, t);
         fingers.clear();
-        if (three && !consumed && !moved && t - threeAt < LONG_PRESS_MS) eraseOldest();
+        if (three && !consumed && !moved && t - threeAt < LONG_PRESS_MS) undo();
         three = false;
     }
 
@@ -173,6 +186,11 @@ public final class Board {
         return Math.min(MAX_ERASE, Math.max(1, n / 5));
     }
 
+    /** Removes the most recently finished stroke. */
+    public void undo() {
+        if (!strokes.isEmpty()) strokes.remove(strokes.size() - 1);
+    }
+
     public void eraseOldest() {
         int k = eraseCount(strokes.size());
         if (k > 0) strokes.subList(0, k).clear();
@@ -189,15 +207,24 @@ public final class Board {
         cancel();
     }
 
+    private boolean swipeUp() {
+        float[] d = averageMove();
+        return -d[1] >= swipe && -d[1] > Math.abs(d[0]);
+    }
+
     private boolean swipeDown() {
+        float[] d = averageMove();
+        return d[1] >= swipe && d[1] > Math.abs(d[0]);
+    }
+
+    /** Average movement of the fingers on the screen since the third finger landed. */
+    private float[] averageMove() {
         float dx = 0, dy = 0;
         for (Finger f : fingers) {
             dx += f.pos[0] - f.mark[0];
             dy += f.pos[1] - f.mark[1];
         }
-        dx /= fingers.size();
-        dy /= fingers.size();
-        return dy >= swipe && dy > Math.abs(dx);
+        return new float[]{dx / fingers.size(), dy / fingers.size()};
     }
 
     private void finish(Finger f, long t) {

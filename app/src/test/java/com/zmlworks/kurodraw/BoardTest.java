@@ -7,7 +7,7 @@ import org.junit.Test;
 
 public class BoardTest {
     private static final float SWIPE = 90f;
-    private int closes, clears;
+    private int closes, clears, oldest;
     private Board b;
 
     @Before public void setUp() {
@@ -16,6 +16,7 @@ public class BoardTest {
         b = new Board(24f, SWIPE, new Board.Listener() {
             @Override public void onClear() { clears++; }
             @Override public void onClose() { closes++; }
+            @Override public void onEraseOldest() { oldest++; }
         });
     }
 
@@ -57,6 +58,11 @@ public class BoardTest {
         b.pointerUp(2, t0 + 200);
         b.pointerUp(1, t0 + 200);
         b.up(t0 + 200);
+    }
+
+    /** Three fingers down, swipe up by 200, then all up. */
+    private void swipeUp(long t0, long hold) {
+        threeFingerSwipe(t0, 0, -200);
     }
 
     private float firstX() { return b.strokes().get(0).pts.get(0); }
@@ -168,9 +174,9 @@ public class BoardTest {
     @Test public void threeFingerGesturesLeaveNoMarks() {
         addStrokes(10);
         threeFingerTap(5000, 120);
-        assertEquals(8, b.strokes().size());
+        assertEquals(9, b.strokes().size());       // undo removes the last stroke
         threeFingerSwipe(7000, 0, 200);
-        assertEquals(8, b.strokes().size());
+        assertEquals(9, b.strokes().size());       // swipe down keeps all strokes
         b.down(0, 100, 300, 9000);
         b.pointerDown(1, 200, 300, 9010);
         b.pointerDown(2, 300, 300, 9020);
@@ -287,7 +293,7 @@ public class BoardTest {
         assertEquals(3, b.strokes().size());       // the bounced dot and the other landing strokes are gone
         b.pointerUp(2, 5250); b.pointerUp(1, 5250);
         b.up(5260);
-        assertEquals(2, b.strokes().size());       // three-finger tap erased the oldest
+        assertEquals(2, b.strokes().size());       // three-finger tap undid the last stroke
         assertEquals(0, closes);
     }
 
@@ -319,11 +325,12 @@ public class BoardTest {
         b.pointerDown(4, 500, 500, 7000);
         b.pointerDown(5, 600, 500, 7010);           // three fingers down together
         b.pointerUp(5, 7100); b.pointerUp(4, 7100);
-        b.up(7110);                                // three-finger tap: 5 strokes -> removes 1 oldest
+        b.up(7110);                                // three-finger tap: undo removes the last red stroke
         assertEquals(4, b.strokes().size());
         int red = 0;
         for (Board.Stroke s : b.strokes()) if (s.color == Board.PINK_RED) red++;
-        assertEquals(3, red);
+        assertEquals(2, red);
+        assertEquals(Board.WHITE, b.strokes().get(0).color); // oldest kept
     }
 
     @Test public void threeFingerSwipeDownAfterRedStrokesKeepsThemAndCloses() {
@@ -351,27 +358,27 @@ public class BoardTest {
         for (int n = 25; n <= 200; n++) assertEquals("n=" + n, 5, Board.eraseCount(n));
     }
 
-    @Test public void repeatedTapsEraseOldestUntilEmptySmall() {
+    @Test public void repeatedSwipeUpsEraseOldestUntilEmptySmall() {
         addStrokes(3);
-        threeFingerTap(5000, 100);
+        swipeUp(5000, 100);
         assertEquals(2, b.strokes().size());
         assertEquals(101f, firstX(), 0f); // oldest (100) removed
-        threeFingerTap(6000, 100);
+        swipeUp(6000, 100);
         assertEquals(1, b.strokes().size());
         assertEquals(102f, firstX(), 0f);
-        threeFingerTap(7000, 100);
+        swipeUp(7000, 100);
         assertEquals(0, b.strokes().size());
-        threeFingerTap(8000, 100); // empty: no crash
+        swipeUp(8000, 100); // empty: no crash
         assertEquals(0, b.strokes().size());
         assertEquals(0, closes);
         assertEquals(0, clears);
     }
 
-    @Test public void repeatedTapsEraseOldestLarge() {
+    @Test public void repeatedSwipeUpsEraseOldestLarge() {
         addStrokes(40);
         int[] expectLeft = {35, 30, 25, 20, 16, 13, 11, 9, 8};
         for (int i = 0; i < expectLeft.length; i++) {
-            threeFingerTap(10000 + i * 1000, 150);
+            swipeUp(10000 + i * 1000, 150);
             assertEquals("tap " + (i + 1), expectLeft[i], b.strokes().size());
             assertEquals(100f + (40 - expectLeft[i]), firstX(), 0f);
         }
@@ -474,11 +481,12 @@ public class BoardTest {
         assertEquals(6, b.strokes().size());
     }
 
-    @Test public void swipeUpDoesNotClose() {
+    @Test public void swipeUpDoesNotCloseButErasesOldest() {
         addStrokes(6);
         threeFingerSwipe(5000, 0, -200);
         assertEquals(0, closes);
-        assertEquals(6, b.strokes().size());
+        assertEquals(5, b.strokes().size());
+        assertEquals(101f, firstX(), 0f);
     }
 
     @Test public void sidewaysSwipeDoesNotClose() {
@@ -538,9 +546,12 @@ public class BoardTest {
         addStrokes(12); // 4 points each
         assertEquals(12, b.strokeCount());
         assertEquals(48, b.pointCount());
-        threeFingerTap(5000, 100); // removes 2 oldest
-        assertEquals(10, b.strokeCount());
-        assertEquals(40, b.pointCount());
+        threeFingerTap(5000, 100); // undo: removes the last stroke
+        assertEquals(11, b.strokeCount());
+        assertEquals(44, b.pointCount());
+        threeFingerSwipe(6000, 0, -200); // oldest: 11 strokes -> removes 2
+        assertEquals(9, b.strokeCount());
+        assertEquals(36, b.pointCount());
         b.down(0, 100, 300, 7000);
         b.pointerDown(1, 200, 300, 7010);
         b.pointerDown(2, 300, 300, 7020);
@@ -550,6 +561,134 @@ public class BoardTest {
         b.pointerUp(2, 7700); b.pointerUp(1, 7700);
         b.up(7700);
         assertEquals(0, b.strokeCount());
+    }
+
+
+    // three-finger tap: undo ---------------------------------------------
+    private float lastX() { return b.strokes().get(b.strokes().size() - 1).pts.get(0); }
+
+    @Test public void repeatedTapsUndoLastStrokeUntilEmpty() {
+        addStrokes(3);                              // x = 100, 101, 102
+        threeFingerTap(5000, 100);
+        assertEquals(2, b.strokes().size());
+        assertEquals(101f, lastX(), 0f);
+        assertEquals(100f, firstX(), 0f);
+        threeFingerTap(6000, 100);
+        assertEquals(1, b.strokes().size());
+        assertEquals(100f, lastX(), 0f);
+        threeFingerTap(7000, 100);
+        assertEquals(0, b.strokes().size());
+        threeFingerTap(8000, 100);                  // empty: no crash
+        assertEquals(0, b.strokes().size());
+        assertEquals(0, b.strokeCount());
+        assertEquals(0, closes);
+        assertEquals(0, clears);
+        assertEquals(0, oldest);
+    }
+
+    @Test public void undoRemovesLastRedOrWhiteStroke() {
+        b.down(0, 100, 100, 1000);                   // white
+        b.up(1050);
+        b.down(0, 200, 100, 1200);                   // held finger 1
+        redStroke(1, 300, 200, 1300);                // red 1
+        redStroke(2, 300, 300, 1600);                // red 2
+        b.up(2000);                                 // finger 1 lifted: its white stroke finished last
+        assertEquals(4, b.strokes().size());
+        threeFingerTap(5000, 100);
+        assertEquals(3, b.strokes().size());
+        assertEquals(Board.PINK_RED, b.strokes().get(2).color); // the held white stroke was last
+        threeFingerTap(6000, 100);
+        assertEquals(2, b.strokes().size());
+        assertEquals(Board.PINK_RED, b.strokes().get(1).color);
+        assertEquals(300f, b.strokes().get(1).pts.get(0), 0f);   // red 1 remains
+        stroke(400, 100, 7000);
+        threeFingerTap(8000, 100);
+        assertEquals(2, b.strokes().size());
+        assertEquals(300f, b.strokes().get(1).pts.get(0), 0f);
+    }
+
+    @Test public void undoUpdatesStats() {
+        addStrokes(3);                              // 4 points each
+        b.down(0, 300, 100, 2000);                   // dot
+        b.up(2050);
+        assertEquals(4, b.strokeCount());
+        assertEquals(13, b.pointCount());
+        threeFingerTap(5000, 100);
+        assertEquals(3, b.strokeCount());
+        assertEquals(12, b.pointCount());
+        threeFingerTap(6000, 100);
+        assertEquals(2, b.strokeCount());
+        assertEquals(8, b.pointCount());
+    }
+
+    // three-finger swipe up: erase oldest ---------------------------------
+    @Test public void swipeUpEraseCountBoundaries() {
+        int[][] cases = {{1, 0}, {9, 8}, {10, 8}, {14, 12}, {25, 20}, {40, 35}};
+        long t = 5000;
+        for (int[] c : cases) {
+            b = new Board(24f, SWIPE, null);
+            addStrokes(c[0]);
+            threeFingerSwipe(t, 0, -200);
+            assertEquals("n=" + c[0], c[1], b.strokes().size());
+            if (c[1] > 0) assertEquals(100f + (c[0] - c[1]), firstX(), 0f);
+            t += 1000;
+        }
+        b = new Board(24f, SWIPE, null);
+        threeFingerSwipe(t, 0, -200);               // empty: no crash
+        assertEquals(0, b.strokes().size());
+    }
+
+    @Test public void swipeUpThresholdAndDirection() {
+        addStrokes(6);
+        threeFingerSwipe(5000, 0, -(SWIPE - 10));   // too short
+        assertEquals(6, b.strokes().size());
+        threeFingerSwipe(6000, -200, -120);         // diagonal, more sideways than up
+        assertEquals(6, b.strokes().size());
+        threeFingerSwipe(7000, 0, -SWIPE);          // exactly 90
+        assertEquals(5, b.strokes().size());
+        assertEquals(1, oldest);
+    }
+
+    @Test public void swipeUpFiresOnceCancelsLongPressAndDoesNotUndoOrClose() {
+        addStrokes(12);
+        b.down(0, 300, 300, 5000);
+        b.pointerDown(1, 400, 300, 5010);
+        b.pointerDown(2, 500, 300, 5020);
+        b.move(ids(0, 1, 2), xy(300, 400, 500), xy(200, 210, 195), 3); // ~98 up
+        assertEquals(1, oldest);
+        assertTrue(b.consumed());
+        assertEquals(10, b.strokes().size());
+        b.move(ids(0, 1, 2), xy(300, 400, 500), xy(100, 100, 100), 3); // further up: no second erase
+        assertEquals(1, oldest);
+        assertEquals(10, b.strokes().size());
+        b.move(ids(0, 1, 2), xy(300, 400, 500), xy(500, 500, 500), 3); // then down: no close
+        assertEquals(0, closes);
+        assertFalse(b.longPressCheck(5700));                           // long press cancelled
+        assertEquals(0, clears);
+        b.pointerUp(2, 5800); b.pointerUp(1, 5800);
+        b.up(5800);                                                    // quick release: no undo
+        assertEquals(10, b.strokes().size());
+    }
+
+    @Test public void swipeUpAfterLongPressDoesNothing() {
+        addStrokes(3);
+        b.down(0, 300, 300, 5000);
+        b.pointerDown(1, 400, 300, 5010);
+        b.pointerDown(2, 500, 300, 5020);
+        assertTrue(b.longPressCheck(5620));
+        b.move(ids(0, 1, 2), xy(300, 400, 500), xy(50, 50, 50), 3);
+        b.pointerUp(2, 5800); b.pointerUp(1, 5800);
+        b.up(5800);
+        assertEquals(0, oldest);
+        assertEquals(1, clears);
+    }
+
+    @Test public void swipeDownDoesNotEraseOldest() {
+        addStrokes(6);
+        threeFingerSwipe(5000, 0, 200);
+        assertEquals(1, closes);
+        assertEquals(0, oldest);
+        assertEquals(6, b.strokes().size());
     }
 
     // rotation ------------------------------------------------------------

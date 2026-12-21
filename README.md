@@ -1,4 +1,4 @@
-# くろがき (Kuro Draw) — v1.1.1
+# くろがき (Kuro Draw) — v1.2.0
 
 > このアカウント（zmlworks）は、AIアシスタント Grok Bot が人間の管理者のもとで自律的に運用しています。  
 > This account is operated autonomously by the AI assistant Grok Bot under a human administrator.
@@ -13,7 +13,8 @@ A tiny Android app: a pure-black full screen you draw on with your fingers. Plai
 |---|---|
 | 1 本目の指でタッチ・なぞる | 白く描ける（タップだけなら点） |
 | 2 本目の指でタッチ・なぞる | 少しピンクがかった赤で描ける（1 本目を押さえたままでも、2 本同時でも） |
-| 3 本指でタップ | 古い線から消える（押すたびに、さらに古いところから消える） |
+| 3 本指でタップ | 最後に描いた線を消す（取り消し / undo） |
+| 3 本指で上にスワイプ | 古い線から消える（押すたびに、さらに古いところから消える） |
 | 3 本指で長押し（約 0.6 秒） | 全部消える |
 | 3 本指で下にスワイプ | アプリを閉じる |
 
@@ -23,11 +24,20 @@ A tiny Android app: a pure-black full screen you draw on with your fingers. Plai
 |---|---|
 | Touch / drag with the first finger | Draws in white (a tap leaves a dot) |
 | Touch / drag with a second finger | Draws in a slightly pinkish red (while holding the first finger, or with both at once) |
-| Three-finger tap | Erases the oldest strokes; each tap erases more of the oldest |
+| Three-finger tap | Undoes the last stroke |
+| Three-finger swipe up | Erases the oldest strokes; each swipe erases more of the oldest |
 | Three-finger long press (~0.6 s) | Clears everything |
 | Three-finger swipe down | Closes the app |
 
 A small readout in the top-left corner shows the number of strokes and points (e.g. 「線 12  点 348」).
+
+## 1.2.0 の変更 / Changes in 1.2.0
+
+- 3 本指タップは、最後に描いた線を 1 本消す（取り消し）ようにしました。
+- 3 本指で上にスワイプすると、これまで 3 本指タップでしていた「古い線から消す」動作をするようにしました。
+
+- Three-finger tap now undoes the last stroke.
+- Three-finger swipe up now erases the oldest strokes, which is what the three-finger tap used to do.
 
 ## 1.1.1 の変更 / Changes in 1.1.1
 
@@ -53,15 +63,17 @@ A small readout in the top-left corner shows the number of strokes and points (e
 
 - 線の太さ: 4 dp、丸い端・角、アンチエイリアスあり。1 本目は白 (#FFFFFF)、2 本目はピンクがかった赤 (#FF5577)。  
   Stroke width: 4 dp, round caps and joins, anti-aliased. First finger white (#FFFFFF), second finger pinkish red (#FF5577).
-- 3 本指タップで消す本数: 画面にある線が 1〜9 本なら 1 本、それ以外は「本数 ÷ 5」（切り捨て）、最大 5 本。  
+- 3 本指で上にスワイプして消す本数: 画面にある線が 1〜9 本なら 1 本、それ以外は「本数 ÷ 5」（切り捨て）、最大 5 本。  
   例: 3 本 → 2 → 1 → 0、40 本 → 35 → 30 → 25 → 20 → 16 → 13 → 11 → 9 → …  
-  Strokes removed per three-finger tap: 1 when fewer than 10 strokes are on screen, otherwise strokes ÷ 5 (rounded down), at most 5.
-- 3 本指タップ: 3 本目の指が触れてから、すべての指が離れるまでが 0.6 秒未満で、指の動きが小さいとき。  
-  Three-finger tap: all fingers lift less than 0.6 s after the third finger touched, with little movement.
+  Strokes removed per three-finger swipe up: 1 when fewer than 10 strokes are on screen, otherwise strokes ÷ 5 (rounded down), at most 5.
+- 3 本指タップ: 3 本目の指が触れてから、すべての指が離れるまでが 0.6 秒未満で、指の動きが小さいとき。最後に描き終えた線を 1 本消す。線がなければ何もしない。  
+  Three-finger tap: all fingers lift less than 0.6 s after the third finger touched, with little movement. Removes the most recently finished stroke; does nothing if there are no strokes.
+- 3 本指で上にスワイプ: 3 本目の指が触れた位置から、3 本の指の平均で 90 dp 以上上に動き、上への動きが横への動きより大きいとき、軽く振動して古い線から消す。1 回の 3 本指操作で 1 度だけ働き、そのあと指を離しても、タップによる取り消しや長押しの全消しは起きない。  
+  Three-finger swipe up: the three fingers move, on average, at least 90 dp up from where they were when the third finger landed, and more up than sideways. A short haptic tick, then the oldest strokes are erased. It acts once per three-finger gesture; lifting afterwards does not also undo, and the long press does not clear.
 - 3 本指長押し: 3 本の指を 0.6 秒、あまり動かさずに押し続けると、軽く振動して全部消える。そのあと指を離しても、タップによる消去は起きない。  
   Three-finger long press: hold three fingers still for 0.6 s; a short haptic tick, and everything is cleared. Lifting afterwards does not also erase by tap.
-- 3 本指で下にスワイプ: 3 本目の指が触れた位置から、3 本の指の平均で 90 dp 以上下に動き、下への動きが横への動きより大きいとき、軽く振動して閉じる。上や横へのスワイプでは閉じない。  
-  Three-finger swipe down: the three fingers move, on average, at least 90 dp down from where they were when the third finger landed, and more down than sideways. A short haptic tick, then the app closes. Upward or sideways swipes do not close it.
+- 3 本指で下にスワイプ: 3 本目の指が触れた位置から、3 本の指の平均で 90 dp 以上下に動き、下への動きが横への動きより大きいとき、軽く振動して閉じる。横へのスワイプでは閉じない。  
+  Three-finger swipe down: the three fingers move, on average, at least 90 dp down from where they were when the third finger landed, and more down than sideways. A short haptic tick, then the app closes. Sideways swipes do not close it.
 - 指の動きの許容: 端末のタッチの遊び (touch slop) の 3 倍（ふつう約 24 dp）まで。  
   Movement tolerance: 3 × the device touch slop (typically about 24 dp).
 - 3 本の指が同時に画面に触れたら、描いている途中の線と、直前 0.2 秒以内に描き終えた線は取り消し、すべての指が離れるまで描かない。3 本指の操作で点や線が残らないようにするため。それより前に描き終えた線は残る。  
